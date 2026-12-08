@@ -1,5 +1,4 @@
-"""Local TF-IDF nearest-example classifier with abstention and reviewed examples."""
-
+"""Local TF-IDF 合同要素提取器 with abstention and reviewed examples for AI10064."""
 from collections import Counter
 from contextlib import closing
 from math import log, sqrt
@@ -11,47 +10,55 @@ import sqlite3
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field
 
-router = APIRouter(prefix="/api/triage", tags=["反馈分拣"])
+router = APIRouter(prefix="/api/contract", tags=["合同要素提取器"])
 SAMPLES = {
-    "播放体验": [
-        "视频播放时画面卡顿没有声音",
-        "暂停后重新播放音频会断断续续",
-        "调整播放速度以后字幕不同步",
-        "播放器一直缓冲，进度条无法拖动",
+    "违约责任": [
+        "若甲方逾期支付乙方有权要求按日万分之五支付违约金",
+        "任何一方违反本合同约定应赔偿对方因此遭受的全部损失",
+        "如因不可抗力导致无法履约双方互不承担违约责任",
+        "乙方未按时交付应每日按合同总额千分之一支付逾期罚金"
     ],
-    "账户登录": [
-        "换了手机号以后登录收不到验证码",
-        "账户登录提示验证码过期",
-        "找回密码后账号无法登录",
-        "登录页面验证身份后又跳回登录页",
+    "付款条款": [
+        "合同总金额分三期支付首期30%签约后付",
+        "甲方应于每月10日前支付上月服务费用",
+        "项目验收合格后15个工作日内支付尾款",
+        "付款方式为银行转账不接受现金和支票"
     ],
-    "内容检索": [
-        "搜索关键词没有对应结果",
-        "搜索结果翻页后重复出现",
-        "筛选日期以后找不到文章",
-        "检索内容时建议词和标题不匹配",
+    "保密义务": [
+        "双方应对合作过程中知悉的商业秘密承担保密义务",
+        "保密期限自合同生效之日起至合同终止后五年",
+        "未经对方书面同意不得向第三方披露任何保密信息",
+        "员工违反保密义务的由该方承担相应法律责任"
     ],
+    "知识产权": [
+        "项目开发过程中产生的源代码著作权归甲方所有",
+        "双方共同研发的专利技术按贡献比例共享权益",
+        "乙方保留其原有技术和工具的知识产权",
+        "商标使用权仅限于本合同约定的范围和期限内"
+    ],
+    "合同期限": [
+        "本合同有效期自签署之日起三年",
+        "合作期限届满前三十日双方协商续约事宜",
+        "试用期为三个月期满后自动转为正式合作",
+        "任何一方可提前六十日书面通知对方终止合同"
+    ]
 }
-
 
 class Input(BaseModel):
     text: str = Field(min_length=2, max_length=1500, pattern=r"\S")
 
-
 class Review(BaseModel):
     label: str
 
-
 def connect():
-    path = Path(os.environ.get("TRIAGE_DB", "runtime/triage.sqlite3"))
+    path = Path(os.environ.get("CONTRACT_DB", "runtime/contract.sqlite3"))
     path.parent.mkdir(parents=True, exist_ok=True)
     db = sqlite3.connect(path, timeout=10)
     db.row_factory = sqlite3.Row
     db.execute(
-        "CREATE TABLE IF NOT EXISTS feedback (id INTEGER PRIMARY KEY, text TEXT NOT NULL, suggested TEXT, score REAL, example TEXT, reviewed TEXT)"
+        "CREATE TABLE IF NOT EXISTS records (id INTEGER PRIMARY KEY, text TEXT NOT NULL, suggested TEXT, score REAL, example TEXT, reviewed TEXT)"
     )
     return db
-
 
 def tokens(text):
     chunks = re.findall(r"[\u3400-\u9fff]+|[a-z0-9]+", text.lower())
@@ -64,7 +71,6 @@ def tokens(text):
             else [chunk[i : i + 2] for i in range(len(chunk) - 1)]
         )
     )
-
 
 def classify(text, examples):
     documents = [tokens(sample) for _, sample in examples]
@@ -92,7 +98,6 @@ def classify(text, examples):
     certain = score >= 0.18 and score - runner_up >= 0.055
     return (best if certain else None, round(score, 4), sample if score else None)
 
-
 @router.post("/predict")
 def predict(item: Input):
     text = item.text.strip()
@@ -100,15 +105,14 @@ def predict(item: Input):
         raise HTTPException(422, "请至少输入两个字符")
     with closing(connect()) as db, db:
         base = [(k, s) for k, samples in SAMPLES.items() for s in samples]
-        # A reviewed correction takes precedence over an older label for identical text.
         corpus = {sample: label for label, sample in base}
         for row in db.execute(
-            "SELECT text,reviewed FROM feedback WHERE reviewed IS NOT NULL ORDER BY id"
+            "SELECT text,reviewed FROM records WHERE reviewed IS NOT NULL ORDER BY id"
         ):
             corpus[row["text"]] = row["reviewed"]
         label, score, source = classify(text, [(k, s) for s, k in corpus.items()])
         cursor = db.execute(
-            "INSERT INTO feedback(text,suggested,score,example) VALUES(?,?,?,?)",
+            "INSERT INTO records(text,suggested,score,example) VALUES(?,?,?,?)",
             (text, label, score, source),
         )
         return dict(
@@ -120,7 +124,6 @@ def predict(item: Input):
             reviewed=None,
         )
 
-
 @router.get("/recent")
 def recent():
     with closing(connect()) as db:
@@ -128,18 +131,17 @@ def recent():
             "labels": list(SAMPLES),
             "items": [
                 dict(r)
-                for r in db.execute("SELECT * FROM feedback ORDER BY id DESC LIMIT 25")
+                for r in db.execute("SELECT * FROM records ORDER BY id DESC LIMIT 25")
             ],
         }
-
 
 @router.post("/{item_id}/review")
 def review(item_id: int, item: Review):
     if item.label not in SAMPLES:
-        raise HTTPException(422, "未知主题")
+        raise HTTPException(422, "未知标签")
     with closing(connect()) as db, db:
         if not db.execute(
-            "UPDATE feedback SET reviewed=? WHERE id=?", (item.label, item_id)
+            "UPDATE records SET reviewed=? WHERE id=?", (item.label, item_id)
         ).rowcount:
-            raise HTTPException(404, "反馈不存在")
+            raise HTTPException(404, "记录不存在")
         return dict(id=item_id, reviewed=item.label)
